@@ -1,17 +1,17 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { Problem } from './store.mjs';
+import { Problem, schemaVersion } from './store.mjs';
 
-export function createApi({store,verifyToken,origin,localDemo=false}) {
+export function createApi({store,verifyToken,origin,localDemo=false,selfServe=false}) {
   if (!origin) throw new Error('An exact APP_ORIGIN is required');
   const app=express(), buckets=new Map();
   app.disable('x-powered-by');
   app.use((req,res,next)=>{
-    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Request-ID':randomUUID()});
+    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','X-Request-ID':randomUUID(),'Referrer-Policy':'no-referrer'});
     next();
   });
-  app.get('/health',(_req,res)=>res.json({status:'ok',service:'optiroute-operations',schema:1}));
-  app.get('/api/config',(_req,res)=>res.json({mode:localDemo?'local-demo':'firebase'}));
+  app.get('/health',(_req,res)=>res.json({status:'ok',service:'optiroute-operations',schema:schemaVersion}));
+  app.get('/api/config',(_req,res)=>res.json({mode:localDemo?'local-demo':'firebase',selfServe}));
   app.use('/api',(req,res,next)=>{
     const permittedHosts=localDemo?['127.0.0.1','localhost']:[new URL(origin).hostname];
     if(!permittedHosts.includes(req.hostname))return res.status(403).json({error:'Host not allowed'});
@@ -20,11 +20,18 @@ export function createApi({store,verifyToken,origin,localDemo=false}) {
     next();
   },express.json({limit:'16kb',strict:true}),async(req,res,next)=>{
     try {
-      if (localDemo) req.actor='local-owner';
+      if (localDemo) {
+        req.actor='local-owner';
+        req.verifiedEmail='owner@optiroute.example';
+      }
       else {
         const match=/^Bearer ([^\s]+)$/.exec(req.headers.authorization||'');
         if (!match) return res.status(401).json({error:'Sign in required'});
-        try { req.actor=(await verifyToken(match[1])).uid; }
+        try {
+          const claims=await verifyToken(match[1]);
+          req.actor=claims.uid;
+          if (claims.email_verified===true && typeof claims.email==='string') req.verifiedEmail=claims.email;
+        }
         catch (error) {
           const denied=['auth/argument-error','auth/invalid-id-token','auth/id-token-expired','auth/id-token-revoked','auth/user-disabled','auth/user-not-found'];
           return denied.includes(error?.code)
@@ -42,13 +49,27 @@ export function createApi({store,verifyToken,origin,localDemo=false}) {
     } catch(error){next(error);}
   });
   const route=fn=>(req,res,next)=>{try{fn(req,res);}catch(error){next(error);}};
+  const verifiedEmail = req => {
+    if (!req.verifiedEmail) throw new Problem(403,'Sign in with a verified email address');
+    return req.verifiedEmail;
+  };
   app.get('/api/tenants',route((q,s)=>s.json(store.tenants(q.actor))));
+  app.post('/api/tenants',route((q,s)=>{
+    if (!selfServe) throw new Problem(403,'Self-service workspace creation is disabled');
+    const result=store.createWorkspace(q.actor,verifiedEmail(q),q.body,q.headers['idempotency-key']);
+    s.status(result.replayed?200:201).json(result);
+  }));
+  app.post('/api/invitations/inspect',route((q,s)=>s.json(store.inspectInvitation(q.actor,verifiedEmail(q),q.body?.token))));
+  app.post('/api/invitations/accept',route((q,s)=>s.json(store.acceptInvitation(q.actor,verifiedEmail(q),q.body?.token))));
   const root='/api/tenants/:tenant';
   app.get(root+'/drivers',route((q,s)=>s.json(store.drivers(q.params.tenant,q.actor))));
   app.post(root+'/drivers',route((q,s)=>s.status(201).json(store.createDriver(q.params.tenant,q.actor,q.body||{}))));
   app.put(root+'/members/:uid',route((q,s)=>s.json(store.member(q.params.tenant,q.actor,q.params.uid,q.body?.role))));
   app.get(root+'/members',route((q,s)=>s.json(store.members(q.params.tenant,q.actor))));
   app.delete(root+'/members/:uid',route((q,s)=>s.json(store.removeMember(q.params.tenant,q.actor,q.params.uid))));
+  app.get(root+'/invitations',route((q,s)=>s.json(store.invitations(q.params.tenant,q.actor))));
+  app.post(root+'/invitations',route((q,s)=>s.status(201).json(store.invite(q.params.tenant,q.actor,q.body))));
+  app.delete(root+'/invitations/:inviteId',route((q,s)=>s.json(store.revokeInvitation(q.params.tenant,q.actor,q.params.inviteId))));
   app.get(root+'/orders',route((q,s)=>s.json(store.orders(q.params.tenant,q.actor,{limit:q.query.limit===undefined?50:Number(q.query.limit),before:q.query.offset===undefined?0:Number(q.query.offset)}))));
   app.post(root+'/orders',route((q,s)=>{
     const result=store.createOrder(q.params.tenant,q.actor,q.body||{},q.headers['idempotency-key']);

@@ -1,12 +1,18 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { User } from "firebase/auth";
 import "./ui.css";
+import { CreateWorkspace, JoinWorkspace, SignInPanel, TeamAccess, type Workspace } from "./workspaces";
 
 function Operations() {
   const [mode, setMode] = useState("loading"),
-    [token, setToken] = useState(""),
-    [user, setUser] = useState<any>(null);
-  const [tenants, setTenants] = useState<any[]>([]),
+    [user, setUser] = useState<User | null>(null),
+    [selfServe, setSelfServe] = useState(false),
+    [showCreate, setShowCreate] = useState(false),
+    [loadingTenants, setLoadingTenants] = useState(false),
+    [invitation, setInvitation] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get("invite")),
+    [readyForSignIn, setReadyForSignIn] = useState(false);
+  const [tenants, setTenants] = useState<Workspace[]>([]),
     [tenant, setTenant] = useState(""),
     [orders, setOrders] = useState<any[]>([]),
     [drivers, setDrivers] = useState<any[]>([]),
@@ -26,20 +32,20 @@ function Operations() {
       volume: 1,
     }),
     [driverForm, setDriverForm] = useState({ name: "", capacity: 100 });
-  const [memberForm, setMemberForm] = useState({ uid: "", role: "viewer" }),
-    [pendingKey, setPendingKey] = useState(() => crypto.randomUUID());
-  const [members, setMembers] = useState<any[]>([]);
+  const [pendingKey, setPendingKey] = useState(() => crypto.randomUUID());
+  const actionInProgress = useRef(false);
+  const currentActor = useRef("");
+  const signedIn = mode === "local-demo" || Boolean(user);
   const selected = tenants.find((t) => t.id === tenant),
     canWrite = selected && selected.role !== "viewer",
     isAdmin = selected?.role === "admin";
-  async function api(
+  const api = useCallback(async (
     path: string,
     method = "GET",
     body?: unknown,
     key?: string,
-  ) {
-    const liveToken =
-      mode === "firebase" && user ? await user.getIdToken() : token;
+  ) => {
+    const liveToken = user ? await user.getIdToken() : "";
     const response = await fetch("/api" + path, {
       method,
       headers: {
@@ -57,7 +63,7 @@ function Operations() {
           (response.headers.get("X-Request-ID") || "unavailable"),
       );
     return result;
-  }
+  }, [user]);
   useEffect(() => {
     let unsubscribe: (() => void) | undefined,
       active = true;
@@ -69,14 +75,21 @@ function Operations() {
       .then(async (c) => {
         if (!active) return;
         setMode(c.mode);
-        if (c.mode === "local-demo") setToken("local");
-        else {
-          const { auth } = await import("../src/lib/firebase");
+        setSelfServe(c.selfServe === true);
+        if (c.mode === "firebase") {
+          const { auth } = await import("./auth");
           const { onAuthStateChanged } = await import("firebase/auth");
           if (active)
-            unsubscribe = onAuthStateChanged(auth, async (u) => {
+            unsubscribe = onAuthStateChanged(auth, (u) => {
+              const nextActor = u?.uid || "";
+              if (currentActor.current !== nextActor) {
+                currentActor.current = nextActor;
+                switchWorkspace("");
+                setTenants([]);
+                setShowCreate(false);
+              }
               setUser(u);
-              setToken(u ? await u.getIdToken() : "");
+              setReadyForSignIn(true);
             });
         }
       })
@@ -92,18 +105,32 @@ function Operations() {
     };
   }, []);
   useEffect(() => {
-    if (token)
+    let active = true;
+    if (signedIn) {
+      setLoadingTenants(true);
       api("/tenants")
         .then((list) => {
-          setTenants(list);
-          setTenant(list[0]?.id || "");
+          if (active) {
+            setTenants(list);
+            setTenant((current) => list.some((item: Workspace) => item.id === current) ? current : list[0]?.id || "");
+          }
         })
-        .catch((e) => setError(e.message));
-    else {
+        .catch((e) => { if (active) setError(e.message); })
+        .finally(() => { if (active) setLoadingTenants(false); });
+    } else {
       setTenants([]);
       setTenant("");
+      setLoadingTenants(false);
     }
-  }, [token]);
+    return () => { active = false; };
+  }, [signedIn, api]);
+  useEffect(() => {
+    function readInvitation() {
+      setInvitation(new URLSearchParams(window.location.hash.slice(1)).get("invite"));
+    }
+    window.addEventListener("hashchange", readInvitation);
+    return () => window.removeEventListener("hashchange", readInvitation);
+  }, []);
   async function load(company = tenant, page = offset) {
     if (!company) return;
     const root = "/tenants/" + encodeURIComponent(company);
@@ -117,6 +144,9 @@ function Operations() {
   }
   useEffect(() => {
     let active = true;
+    setOrders([]);
+    setDrivers([]);
+    setHasNext(false);
     if (tenant) {
       setError("");
       setAudit([]);
@@ -141,9 +171,10 @@ function Operations() {
     return () => {
       active = false;
     };
-  }, [tenant]);
+  }, [tenant, api]);
   async function action(work: () => Promise<void>) {
-    if (busy) return;
+    if (actionInProgress.current) return;
+    actionInProgress.current = true;
     setBusy(true);
     setError("");
     setNotice("");
@@ -152,8 +183,41 @@ function Operations() {
     } catch (e: any) {
       setError(e.message);
     } finally {
+      actionInProgress.current = false;
       setBusy(false);
     }
+  }
+  function switchWorkspace(workspaceId: string) {
+    setOrders([]);
+    setDrivers([]);
+    setHasNext(false);
+    setAudit([]);
+    setAuditCursor(0);
+    setOffset(0);
+    setTenant(workspaceId);
+    setTab("Orders");
+    setFilter("all");
+    setSearch("");
+    setOrderForm({ client:"", address:"", volume:1 });
+    setDriverForm({ name:"", capacity:100 });
+    setPendingKey(crypto.randomUUID());
+  }
+  function openWorkspace(workspace: Workspace) {
+    setShowCreate(false);
+    setTenants((list) => [...list.filter((item) => item.id !== workspace.id), workspace]);
+    if (workspace.id !== tenant) switchWorkspace(workspace.id);
+  }
+  function dismissInvitation() {
+    setInvitation(null);
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  }
+  async function refreshMembership() {
+    const list: Workspace[] = await api("/tenants");
+    setTenants(list);
+    const updated = list.find((item) => item.id === tenant);
+    if (!updated) switchWorkspace(list[0]?.id || "");
+    else if (updated.role !== "admin") setTab("Orders");
+    return updated?.role === "admin";
   }
   async function history(more = false) {
     const rows = await api(
@@ -179,7 +243,7 @@ function Operations() {
         <a className="brand" href="/">
           ◎ OptiRoute <small>OPERATIONS</small>
         </a>
-        <p className="aside-label">WORKSPACE</p>
+        {tenant && <><p className="aside-label">WORKSPACE</p>
         <nav aria-label="Operations sections">
           {[
             "Orders",
@@ -188,18 +252,11 @@ function Operations() {
           ].map((item) => (
             <button
               key={item}
+              disabled={busy}
               aria-current={tab === item ? "page" : undefined}
               onClick={() => {
                 setTab(item);
                 if (item === "Audit history") action(() => history());
-                if (item === "Team access")
-                  action(async () =>
-                    setMembers(
-                      await api(
-                        "/tenants/" + encodeURIComponent(tenant) + "/members",
-                      ),
-                    ),
-                  );
               }}
             >
               {item}
@@ -207,6 +264,7 @@ function Operations() {
             </button>
           ))}
         </nav>
+        </>}
         <p className="aside-foot">
           Controlled workflows.
           <br />
@@ -223,14 +281,21 @@ function Operations() {
             {mode === "local-demo"
               ? "Local sample workspace"
               : user?.email || "Sign in required"}
-            <span>{selected?.role || "No company selected"}</span>
+            {selected && <span>{selected.role}</span>}
+            {user && <button className="secondary sign-out" type="button" disabled={busy}
+              onClick={() => action(async () => {
+                const { auth } = await import("./auth");
+                const { signOut } = await import("firebase/auth");
+                await signOut(auth);
+                switchWorkspace("");
+                setTenants([]);
+                setShowCreate(false);
+              })}>Sign out</button>}
           </div>
         </header>
-        <p className={"environment " + (mode === "local-demo" ? "sample" : "")}>
-          {mode === "local-demo"
-            ? "LOCAL DEMO · Synthetic records are saved in this local SQLite database. No real dispatch, GPS or messages."
-            : "ENTERPRISE FOUNDATION · Company-scoped service. Production rollout requires infrastructure and acceptance checks."}
-        </p>
+        {mode === "local-demo" && <p className="environment sample">
+          Local demo · This workspace uses synthetic deliveries and keeps changes on this device.
+        </p>}
         {error && (
           <p role="alert" className="error">
             {error}
@@ -241,40 +306,45 @@ function Operations() {
             {notice}
           </p>
         )}
-        {!token && mode === "firebase" && (
-          <section className="panel">
-            <h2>Sign in to your company</h2>
-            <p>
-              Your administrator must grant membership before operational data
-              is available.
-            </p>
-            <button
-              onClick={() =>
-                action(async () => {
-                  const { auth } = await import("../src/lib/firebase");
-                  const { signInWithPopup, GoogleAuthProvider } = await import(
-                    "firebase/auth"
-                  );
-                  await signInWithPopup(auth, new GoogleAuthProvider());
-                })
-              }
-            >
-              Continue with Google
-            </button>
-          </section>
-        )}
-        {token && (
+        {(mode === "loading" || (mode === "firebase" && !readyForSignIn)) &&
+          <p role="status">Loading sign-in…</p>}
+        {!signedIn && mode === "firebase" && readyForSignIn &&
+          <SignInPanel hasInvitation={Boolean(invitation)} busy={busy} onSignIn={() => action(async () => {
+            const { auth } = await import("./auth");
+            const { signInWithPopup, GoogleAuthProvider } = await import("firebase/auth");
+            const provider = new GoogleAuthProvider();
+            provider.setCustomParameters({ prompt: "select_account" });
+            await signInWithPopup(auth, provider);
+          })} />}
+        {signedIn && (
           <>
-            <div className="workspace-bar">
+            {invitation && <JoinWorkspace key={invitation} token={invitation} busy={busy} action={action}
+              api={api} onDismiss={dismissInvitation} onJoined={(workspace) => {
+                dismissInvitation();
+                openWorkspace(workspace);
+                setNotice("Workspace joined.");
+              }} />}
+            {loadingTenants && !tenant && <p role="status">Loading workspaces…</p>}
+            {selfServe && (showCreate || (!tenant && !invitation && !loadingTenants)) &&
+              <CreateWorkspace busy={busy} api={api} action={action}
+                onCancel={tenant ? () => setShowCreate(false) : undefined}
+                onCreated={(workspace) => {
+                  openWorkspace(workspace);
+                  setNotice("Workspace created. Add a driver or invite your team when you’re ready.");
+                }} />}
+            {!tenant && !selfServe && !invitation && !loadingTenants && (
+              <section className="access-panel panel">
+                <h2>No workspace access yet</h2>
+                <p>Ask a company admin to send you an invitation link.</p>
+              </section>
+            )}
+            {tenant && <div className="workspace-bar">
               <label>
-                Company
+                Workspace
                 <select
                   value={tenant}
                   disabled={busy}
-                  onChange={(e) => {
-                    setTenant(e.target.value);
-                    setTab("Orders");
-                  }}
+                  onChange={(e) => switchWorkspace(e.target.value)}
                 >
                   {tenants.map((t) => (
                     <option key={t.id} value={t.id}>
@@ -283,23 +353,13 @@ function Operations() {
                   ))}
                 </select>
               </label>
-              <button
-                className="secondary"
-                disabled={busy || !tenant}
-                onClick={() => action(() => load())}
-              >
-                Refresh records
-              </button>
-            </div>
-            {!tenant && (
-              <section className="panel">
-                <h2>No company access yet</h2>
-                <p>
-                  Ask the deployment administrator to provision your verified
-                  Firebase UID. There is no self-service role elevation.
-                </p>
-              </section>
-            )}
+              <div className="access-actions">
+                {selfServe && !showCreate && <button type="button" className="secondary"
+                  disabled={busy} onClick={() => setShowCreate(true)}>New workspace</button>}
+                <button type="button" className="secondary" disabled={busy}
+                  onClick={() => action(() => load())}>Refresh records</button>
+              </div>
+            </div>}
             {tenant && (
               <>
                 <div className="stats">
@@ -701,105 +761,8 @@ function Operations() {
                   </section>
                 )}
                 {tab === "Team access" && isAdmin && (
-                  <>
-                    <form
-                      className="panel form-row"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        action(async () => {
-                          await api(
-                            root +
-                              "/members/" +
-                              encodeURIComponent(memberForm.uid),
-                            "PUT",
-                            { role: memberForm.role },
-                          );
-                          const list = await api("/tenants");
-                          setTenants(list);
-                          if (
-                            list.find((t: any) => t.id === tenant)?.role ===
-                            "admin"
-                          )
-                            setMembers(await api(root + "/members"));
-                          setNotice("Membership saved.");
-                        });
-                      }}
-                    >
-                      <label>
-                        Verified Firebase UID
-                        <input
-                          required
-                          maxLength={128}
-                          value={memberForm.uid}
-                          onChange={(e) =>
-                            setMemberForm({
-                              ...memberForm,
-                              uid: e.target.value,
-                            })
-                          }
-                        />
-                      </label>
-                      <label>
-                        Role
-                        <select
-                          value={memberForm.role}
-                          onChange={(e) =>
-                            setMemberForm({
-                              ...memberForm,
-                              role: e.target.value,
-                            })
-                          }
-                        >
-                          {["viewer", "dispatcher", "admin"].map((r) => (
-                            <option key={r}>{r}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <button disabled={busy}>Save membership</button>
-                      <p className="form-note">
-                        Viewer: read records. Dispatcher: create and move
-                        orders. Admin: manage drivers, membership and audit
-                        access. The last admin cannot be demoted or removed.
-                      </p>
-                    </form>
-                    <section className="panel">
-                      <h2>Current membership</h2>
-                      {members.map((m) => (
-                        <div className="member-row" key={m.uid}>
-                          <span className="mono">{m.uid}</span>
-                          <span>{m.role}</span>
-                          <button
-                            className="secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              action(async () => {
-                                if (
-                                  !window.confirm(
-                                    "Revoke this company membership?",
-                                  )
-                                )
-                                  return;
-                                await api(
-                                  root +
-                                    "/members/" +
-                                    encodeURIComponent(m.uid),
-                                  "DELETE",
-                                );
-                                const list = await api("/tenants");
-                                setTenants(list);
-                                if (!list.some((t: any) => t.id === tenant))
-                                  setTenant(list[0]?.id || "");
-                                else setMembers(await api(root + "/members"));
-                                setNotice("Membership revoked.");
-                              })
-                            }
-                          >
-                            Revoke access
-                          </button>
-                        </div>
-                      ))}
-                    </section>
-                  </>
+                  <TeamAccess key={tenant} root={root} actor={mode === "local-demo" ? "local-owner" : user?.uid}
+                    api={api} busy={busy} action={action} onAccessChanged={refreshMembership} onNotice={setNotice} />
                 )}
               </>
             )}

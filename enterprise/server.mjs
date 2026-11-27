@@ -4,6 +4,7 @@ import express from 'express';
 import { resolve } from 'node:path';
 
 const localDemo=process.env.OPTIR_LOCAL_DEMO==='1';
+const selfServe=localDemo||process.env.OPTIR_SELF_SERVE==='1';
 if(localDemo&&process.env.NODE_ENV==='production')throw new Error('Local demo mode cannot run in production');
 if(!localDemo&&process.env.FIREBASE_AUTH_EMULATOR_HOST)throw new Error('Production service does not allow an authentication emulator');
 const port=Number(process.env.PORT||4185);
@@ -27,7 +28,7 @@ if(localDemo) {
   const admin=initializeApp({credential,projectId:process.env.FIREBASE_PROJECT_ID});
   verifyToken=token=>getAuth(admin).verifyIdToken(token,true);
 }
-const app=createApi({store,verifyToken,origin,localDemo});
+const app=createApi({store,verifyToken,origin,localDemo,selfServe});
 const dist=resolve('enterprise-dist');
 app.use(express.static(dist,{index:'enterprise.html'}));
 app.get('/',(_q,s)=>s.sendFile(resolve(dist,'enterprise.html')));

@@ -1,8 +1,8 @@
 # OptiRoute Operations
 
-A company-scoped delivery-operations foundation: controlled assignments, accountable changes and an inspectable engineering design.
+A delivery operations workspace for companies that need to assign drivers, track deliveries and review changes. Teams sign in with Google and manage company-scoped orders, drivers and access.
 
-**Status:** working local implementation with automated tests and browser proof. This is an enterprise foundation, not a claim of production certification, deployed SSO, live GPS or a commercially operating fleet.
+**Status:** SaaS pilot implementation with automated tests and a local review mode. Hosted Google sign-in and production infrastructure require deployment configuration.
 
 ![Actual local operations workspace](docs/operations-workspace.png)
 
@@ -17,6 +17,7 @@ A company-scoped delivery-operations foundation: controlled assignments, account
 | Drivers must not receive excess load              | Capacity checks and assignment in one transaction        | Over-capacity rollback and capacity-release tests    |
 | Changes need accountability                       | Server-recorded audit, application update/delete blocked | Audit triggers, actor/state history and UI proof     |
 | Access must be revocable                          | Admin-only membership registry and revocation            | Immediate denial after revoke; last-admin protection |
+| Teams need to start independently                  | Optional workspace creation and verified-email invites  | Onboarding, retry, expiration and isolation tests     |
 | Data must survive a restart                       | SQLite WAL with consistent backup helper                 | Reopen and backup/restore tests                      |
 
 The operations service is **separate** from the original preview demo. It does not inherit the legacy demo server’s unsigned endpoints or browser-direct Firestore mutation model.
@@ -34,7 +35,7 @@ npm run enterprise:demo
 
 Windows PowerShell: replace `cp` with `Copy-Item` if desired. Open the printed loopback URL, normally `http://127.0.0.1:4185`.
 
-This explicitly labelled local mode uses synthetic records and persists to `runtime/demo.sqlite`. It does not require a real login, dispatch deliveries or send messages. Production mode rejects sample identity mode and requires real server-side Firebase configuration. Do not deploy local-demo mode.
+The sample workspace uses synthetic records and persists to `runtime/demo.sqlite`. Try **New workspace** to open an independent company, or **Team access** to create and revoke an invitation. Local mode uses a single sample account. An end-to-end Google sign-in between separate accounts needs a configured deployment.
 
 ## Explore the engineering
 
@@ -63,7 +64,7 @@ A real local browser walkthrough created a synthetic order, assigned a driver, p
 
 ## Production boundary
 
-Before serving real customers: configure and test actual Firebase identity/revocation, managed HTTPS and durable storage, encrypted/off-host backups, restore acceptance, observability, security/load testing and company-specific operational rules. Current storage targets a single application instance; PostgreSQL migration is needed before a multi-replica write workload. SSO/SAML, real route optimization, telematics and contractual SLAs are not implemented.
+Configure and validate Firebase identity/revocation, managed HTTPS, durable storage, encrypted off-host backups, recovery and observability before serving customers. Storage supports a single application instance. Billing, routing optimization and telematics are outside this pilot's current feature set.
 
 No private keys, environment values, hosted Firebase config, runtime databases, backups or generated build artifacts are committed. Private AI inference is disabled in the public frontend configuration; there is no paid-model fallback.
 

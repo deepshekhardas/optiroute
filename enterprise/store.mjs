@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -15,12 +15,30 @@ const number = (value, name) => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1000000) fail(400, `Invalid ${name}`);
   return value;
 };
+export const schemaVersion = 2;
+const workspaceLimit = 3;
+const inviteLifetime = 7 * 24 * 60 * 60 * 1000;
+const roleNames = ['admin','dispatcher','viewer'];
+const hash = value => createHash('sha256').update(value).digest('hex');
+const emailAddress = value => {
+  const email = text(value,'email',254).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400,'Invalid email');
+  return email;
+};
+const inviteHash = token => {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) fail(404,'Invitation not found');
+  return hash(token);
+};
 
-export function openStore(filename = ':memory:') {
+export function openStore(filename = ':memory:', { now = Date.now } = {}) {
   if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true });
   const db = new DatabaseSync(filename);
-  if (db.prepare('PRAGMA user_version').get().user_version > 1) { db.close(); throw new Error('Database schema is newer than this service'); }
-  db.exec(`PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;
+  db.exec('PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const version = db.prepare('PRAGMA user_version').get().user_version;
+    if (version > schemaVersion) throw new Error('Database schema is newer than this service');
+    if (version < 1) db.exec(`
     CREATE TABLE IF NOT EXISTS tenants(id TEXT PRIMARY KEY, name TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS members(tenant TEXT REFERENCES tenants(id), uid TEXT NOT NULL,
       role TEXT NOT NULL CHECK(role IN ('admin','dispatcher','viewer')), PRIMARY KEY(tenant,uid)) STRICT;
@@ -40,6 +58,28 @@ export function openStore(filename = ':memory:') {
     CREATE TABLE IF NOT EXISTS requests(tenant TEXT REFERENCES tenants(id), actor TEXT NOT NULL, key TEXT NOT NULL,
       fingerprint TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(tenant,actor,key)) STRICT;
     PRAGMA user_version=1;`);
+    if (version < 2) db.exec(`
+      ALTER TABLE members ADD COLUMN email TEXT;
+      CREATE INDEX members_by_user ON members(uid,tenant);
+      CREATE TABLE workspace_creations(
+        uid TEXT NOT NULL, request_key TEXT NOT NULL, tenant TEXT NOT NULL REFERENCES tenants(id),
+        PRIMARY KEY(uid,request_key)
+      ) STRICT;
+      CREATE TABLE invitations(
+        id TEXT PRIMARY KEY, tenant TEXT NOT NULL REFERENCES tenants(id), email TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('admin','dispatcher','viewer')),
+        token_hash TEXT NOT NULL UNIQUE, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+        revoked_at INTEGER, accepted_at INTEGER, accepted_uid TEXT
+      ) STRICT;
+      CREATE INDEX invitations_by_workspace ON invitations(tenant,created_at,id);
+      CREATE INDEX invitations_by_recipient ON invitations(tenant,email);
+      PRAGMA user_version=2;`);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
   const transaction = fn => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = fn(); db.exec('COMMIT'); return result; }
@@ -57,6 +97,24 @@ export function openStore(filename = ':memory:') {
     if (!Number.isSafeInteger(version) || version < 1) fail(400,'A valid version is required');
     if (row.version !== version) fail(409,'Order changed. Refresh before retrying.');
   };
+  const insertWorkspace = (tenant, name, uid, email = null) => {
+    db.prepare('INSERT INTO tenants VALUES(?,?)').run(tenant,name);
+    db.prepare('INSERT INTO members(tenant,uid,role,email) VALUES(?,?,?,?)').run(tenant,uid,'admin',email);
+    audit(tenant,uid,'tenant.created',tenant);
+    return {id:tenant,name,role:'admin'};
+  };
+  const activeInvitation = (token, email) => {
+    const row = db.prepare(`SELECT i.*, t.name FROM invitations i
+      JOIN tenants t ON t.id=i.tenant WHERE i.token_hash=?`).get(inviteHash(token));
+    if (!row || row.email !== email) fail(404,'Invitation not found for this account');
+    if (row.revoked_at !== null || row.expires_at <= now()) fail(410,'Invitation expired or revoked');
+    return row;
+  };
+  const acceptedWorkspace = (row, uid) => {
+    const member = db.prepare('SELECT role FROM members WHERE tenant=? AND uid=?').get(row.tenant,uid);
+    if (row.accepted_uid !== uid || !member) fail(410,'Invitation was already used');
+    return {id:row.tenant,name:row.name,role:member.role};
+  };
   return {
     close: () => db.close(),
     // Trusted operator setup only; never expose provisioning as an unauthenticated HTTP route.
@@ -64,13 +122,90 @@ export function openStore(filename = ':memory:') {
       text(tenant,'tenant',100); text(name,'company',100); text(uid,'uid',128);
       return transaction(() => {
         if (db.prepare('SELECT id FROM tenants WHERE id=?').get(tenant)) fail(409,'Tenant already exists');
-        db.prepare('INSERT INTO tenants VALUES(?,?)').run(tenant,name);
-        db.prepare('INSERT INTO members VALUES(?,?,?)').run(tenant,uid,'admin');
-        audit(tenant,uid,'tenant.created',tenant);
+        return insertWorkspace(tenant,name,uid);
+      });
+    },
+    createWorkspace(uid, email, input, requestKey) {
+      const name = text(input?.name,'workspace name',100);
+      const key = text(requestKey,'idempotency key',128);
+      const verifiedEmail = emailAddress(email);
+      return transaction(() => {
+        const previous = db.prepare(`SELECT t.id,t.name,m.role FROM workspace_creations c
+          JOIN tenants t ON t.id=c.tenant LEFT JOIN members m ON m.tenant=c.tenant AND m.uid=c.uid
+          WHERE c.uid=? AND c.request_key=?`).get(uid,key);
+        if (previous) {
+          if (previous.name !== name) fail(409,'Idempotency key reused for a different workspace');
+          if (!previous.role) fail(403,'Access denied');
+          return {workspace:previous,replayed:true};
+        }
+        if (db.prepare('SELECT COUNT(*) AS total FROM workspace_creations WHERE uid=?').get(uid).total >= workspaceLimit)
+          fail(409,'This account has reached the workspace creation limit');
+        const workspace = insertWorkspace(randomUUID(),name,uid,verifiedEmail);
+        db.prepare('INSERT INTO workspace_creations VALUES(?,?,?)').run(uid,key,workspace.id);
+        return {workspace,replayed:false};
       });
     },
     tenants(uid) { return db.prepare('SELECT t.id,t.name,m.role FROM tenants t JOIN members m ON t.id=m.tenant WHERE m.uid=? ORDER BY t.name').all(uid); },
-    members(tenant,uid) { requireRole(tenant,uid,false,true);return db.prepare('SELECT uid,role FROM members WHERE tenant=? ORDER BY uid').all(tenant); },
+    members(tenant,uid) { requireRole(tenant,uid,false,true);return db.prepare('SELECT uid,role,email FROM members WHERE tenant=? ORDER BY COALESCE(email,uid)').all(tenant); },
+    invitations(tenant,uid) {
+      requireRole(tenant,uid,false,true);
+      return db.prepare(`SELECT id,email,role,expires_at FROM invitations
+        WHERE tenant=? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>?
+        ORDER BY created_at DESC,id`).all(tenant,now());
+    },
+    invite(tenant,uid,input) {
+      const email = emailAddress(input?.email);
+      const role = input?.role;
+      if (!roleNames.includes(role)) fail(400,'Invalid role');
+      return transaction(() => {
+        requireRole(tenant,uid,false,true);
+        if (db.prepare('SELECT 1 FROM members WHERE tenant=? AND email=?').get(tenant,email))
+          fail(409,'This email is already a workspace member');
+        const createdAt = now();
+        const activeCount = db.prepare(`SELECT COUNT(*) AS total FROM invitations
+          WHERE tenant=? AND email<>? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>?`).get(tenant,email,createdAt).total;
+        if (activeCount >= 50) fail(409,'Revoke an outstanding invitation before creating another');
+        db.prepare(`UPDATE invitations SET revoked_at=?
+          WHERE tenant=? AND email=? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>?`).run(createdAt,tenant,email,createdAt);
+        const id = randomUUID(), token = randomBytes(32).toString('base64url'), expiresAt = createdAt + inviteLifetime;
+        db.prepare(`INSERT INTO invitations(id,tenant,email,role,token_hash,created_at,expires_at)
+          VALUES(?,?,?,?,?,?,?)`).run(id,tenant,email,role,hash(token),createdAt,expiresAt);
+        audit(tenant,uid,'invite.created',id,{role});
+        return {id,email,role,expires_at:expiresAt,token};
+      });
+    },
+    revokeInvitation(tenant,uid,id) {
+      return transaction(() => {
+        requireRole(tenant,uid,false,true);
+        const revokedAt = now();
+        const result = db.prepare(`UPDATE invitations SET revoked_at=?
+          WHERE id=? AND tenant=? AND revoked_at IS NULL AND accepted_at IS NULL AND expires_at>?`).run(revokedAt,id,tenant,revokedAt);
+        if (!result.changes) fail(404,'Pending invitation not found');
+        audit(tenant,uid,'invite.revoked',id);
+        return {revoked:true};
+      });
+    },
+    inspectInvitation(uid,email,token) {
+      const row = activeInvitation(token,emailAddress(email));
+      if (row.accepted_uid) {
+        const workspace = acceptedWorkspace(row,uid);
+        return {name:workspace.name,role:workspace.role};
+      }
+      return {name:row.name,role:row.role};
+    },
+    acceptInvitation(uid,email,token) {
+      const verifiedEmail = emailAddress(email);
+      return transaction(() => {
+        const row = activeInvitation(token,verifiedEmail);
+        if (row.accepted_uid) return acceptedWorkspace(row,uid);
+        db.prepare(`INSERT INTO members(tenant,uid,role,email) VALUES(?,?,?,?)
+          ON CONFLICT(tenant,uid) DO UPDATE SET email=excluded.email`).run(row.tenant,uid,row.role,verifiedEmail);
+        db.prepare('UPDATE invitations SET accepted_at=?,accepted_uid=? WHERE id=?').run(now(),uid,row.id);
+        const workspace = acceptedWorkspace({...row,accepted_uid:uid},uid);
+        audit(row.tenant,uid,'invite.accepted',row.id,{role:workspace.role});
+        return workspace;
+      });
+    },
     removeMember(tenant,uid,target) {
       return transaction(()=>{
         requireRole(tenant,uid,false,true);
@@ -83,13 +218,13 @@ export function openStore(filename = ':memory:') {
     },
     member(tenant,uid,target,role) {
       text(target,'member UID',128);
-      if (!['admin','dispatcher','viewer'].includes(role)) fail(400,'Invalid role');
+      if (!roleNames.includes(role)) fail(400,'Invalid role');
       return transaction(() => {
         requireRole(tenant,uid,false,true);
         const current = db.prepare('SELECT role FROM members WHERE tenant=? AND uid=?').get(tenant,target);
         const admins = db.prepare("SELECT COUNT(*) AS n FROM members WHERE tenant=? AND role='admin'").get(tenant).n;
         if (current?.role === 'admin' && role !== 'admin' && admins <= 1) fail(409,'The last admin cannot be demoted');
-        db.prepare('INSERT INTO members VALUES(?,?,?) ON CONFLICT(tenant,uid) DO UPDATE SET role=excluded.role').run(tenant,target,role);
+        db.prepare('INSERT INTO members(tenant,uid,role) VALUES(?,?,?) ON CONFLICT(tenant,uid) DO UPDATE SET role=excluded.role').run(tenant,target,role);
         audit(tenant,uid,'member.role_changed',target,{role});
         return {uid:target,role};
       });

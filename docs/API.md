@@ -7,8 +7,14 @@ Mutations require JSON with a 16 KiB request limit. Cross-origin requests are re
 | Endpoint                                             | Purpose                                            | Permission       |
 | ---------------------------------------------------- | -------------------------------------------------- | ---------------- |
 | `GET /health`                                        | Process health and schema version; no company data | Public           |
-| `GET /api/config`                                    | Local-demo or Firebase mode                        | Public           |
+| `GET /api/config`                                    | Sign-in mode and workspace creation flag          | Public           |
 | `GET /api/tenants`                                   | Current user's memberships                         | Signed-in        |
+| `POST /api/tenants`                                  | Create a workspace and its first admin            | Verified email with self-service enabled |
+| `POST /api/invitations/inspect`                      | Review invited workspace and role                 | Verified email matching invite |
+| `POST /api/invitations/accept`                       | Accept an unexpired workspace invitation          | Verified email matching invite |
+| `GET /api/tenants/:company/invitations`              | List pending invitations without link tokens      | Admin            |
+| `POST /api/tenants/:company/invitations`             | Create a seven-day invite and return its token    | Admin            |
+| `DELETE /api/tenants/:company/invitations/:inviteId` | Revoke a pending invitation                       | Admin            |
 | `GET /api/tenants/:company/orders?limit=50&offset=0` | At most 100 orders per page                        | Member           |
 | `GET /api/tenants/:company/drivers`                  | Driver registry                                    | Member           |
 | `POST /api/tenants/:company/orders`                  | Create queued order                                | Dispatcher/admin |
@@ -40,6 +46,12 @@ Transition:
 
 Driver registration: `{"name":"Example Driver","capacity":100}`. Membership: `{"role":"viewer"}` (`admin`, `dispatcher`, `viewer` only).
 
+## Onboarding
+
+- Create workspace with `{"name":"Example Logistics"}` and an `Idempotency-Key` header (max 128 characters). A verified account can create up to three workspaces. Responses contain `{workspace, replayed}`.
+- Create an invite with `{"email":"operator@example.com","role":"dispatcher"}`. The creation response contains the only printable token. Share it privately as `/#invite=<token>`. Issuing a replacement for that email revokes its previous pending link.
+- Inspect or accept with `{"token":"<invite token>"}` after signing in. Inspection returns the workspace name and role. Acceptance returns the workspace. A retry by the same recipient returns the current workspace membership without duplicating audit events. A removed membership cannot be reactivated by replaying a used link.
+
 ## Outcomes
 
 - 201: newly created record. Order response contains `{order, replayed:false}`.
@@ -49,8 +61,9 @@ Driver registration: `{"name":"Example Driver","capacity":100}`. Membership: `{"
 - 403: company/role/origin denied.
 - 404: company-scoped entity missing or unknown API route.
 - 409: stale version, invalid transition, insufficient capacity, changed idempotent payload or last-admin protection. Refresh before resolving; do not blindly overwrite/retry.
+- 410: invitation expired, revoked or used by another identity.
 - 413: oversized request. 415: mutation content type is not JSON.
 - 503: identity verification infrastructure is unavailable; this is not an invalid-user verdict.
 - 429: process-local per-identity rate limit; respect Retry-After.
 
-The current rate limit is not a distributed abuse-protection service. Driver registration and membership updates do not have create-order idempotency receipts. There is no public tenant-provisioning endpoint, order-delete endpoint, payment endpoint or automatic dispatch webhook.
+Rate limits are per identity in a single process. Driver registration and direct membership updates are outside the idempotency receipt flow.

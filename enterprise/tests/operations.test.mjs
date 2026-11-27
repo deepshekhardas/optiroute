@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {openStore,Problem} from '../store.mjs';
+import {openStore,Problem,schemaVersion} from '../store.mjs';
 import {createApi} from '../api.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {spawnSync} from 'node:child_process';
@@ -98,7 +98,7 @@ test('audit cannot be rewritten and newer database schema refuses downgrade',()=
  try{
   assert.throws(()=>db.exec("UPDATE audit SET actor='rewritten'"),/append-only/);
   assert.throws(()=>db.exec('DELETE FROM audit'),/append-only/);
-  db.exec('PRAGMA user_version=2');
+  db.exec(`PRAGMA user_version=${schemaVersion+1}`);
  }finally{db.close();}
  try{assert.throws(()=>openStore(file),/newer/);}finally{rmSync(dir,{recursive:true,force:true});}
 });
