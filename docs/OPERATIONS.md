@@ -18,7 +18,7 @@ Walkthrough: open **New workspace**, register a driver, create an order, assign 
 ## Production configuration — prerequisite, not a completed deployment
 
 1. Provision a supported persistent volume or first migrate the repository to a managed database. Do not put SQLite on ephemeral preview storage.
-2. Configure a dedicated Firebase project, Google sign-in and authorized app domains. Fill the frontend web config from that project. Supply server-only application default credentials with minimal required permissions and set FIREBASE_PROJECT_ID. Never commit service accounts, private keys or tokens.
+2. For Google sign-in, enable the Google provider in Firebase Authentication and configure the OAuth support email. Add the exact application hostname to Firebase Authentication's authorized domains and use the Firebase web app's own `authDomain`, app ID, API key and project ID in the browser build. Supply server-side application default credentials for the same project and set `FIREBASE_PROJECT_ID`. Keep service accounts and private keys outside the repository and browser bundle.
 3. Set `APP_ORIGIN` to the exact HTTPS app origin, `OPTIR_DB` to a durable private path, PORT as appropriate and NODE_ENV=production. Do not set OPTIR_LOCAL_DEMO or FIREBASE_AUTH_EMULATOR_HOST.
 4. Choose the onboarding mode. Set `OPTIR_SELF_SERVE=1` to let verified Google accounts create workspaces. For an invite-only rollout, omit that flag and provision the first administrator by verified Firebase UID from a trusted operator shell. Workspace admins can invite their teammates by email in either mode.
 
@@ -30,7 +30,7 @@ npm run enterprise:start
 
 The service is separate from `server.ts`. Route only the enterprise service for enterprise data. Legacy Firestore demo routes and its unsigned operational endpoints are outside this service's protection boundary and must not be represented as enterprise endpoints.
 
-5. Put the service behind managed TLS and preserve the configured app Host header at the trusted reverse proxy. Use an admin account and a second verified Google account to test invite acceptance, role changes and immediate revocation. Verify backup restore, gateway limits and monitoring before customer acceptance.
+5. Put the service behind managed TLS and preserve the configured app Host header at the trusted reverse proxy. Verify the **Continue with Google** flow in the browser on that hostname, including first sign-in, sign-out, workspace creation when enabled, and a second verified Google account accepting an invitation. Then check role changes, immediate revocation, backup restore, gateway limits and monitoring before customer acceptance.
 
 ## Container deployment package
 

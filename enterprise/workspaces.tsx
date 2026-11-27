@@ -1,4 +1,5 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Copy, LogIn, Plus } from "lucide-react";
 
 export type Role = "viewer" | "dispatcher" | "admin";
 export type Workspace = { id: string; name: string; role: Role };
@@ -15,19 +16,20 @@ export function SignInPanel({ hasInvitation, busy, onSignIn }: {
 }) {
   return (
     <section className="access-panel panel">
-      <span className="access-label">Delivery operations</span>
-      <h2>{hasInvitation ? "You’re invited to OptiRoute" : "Sign in to OptiRoute"}</h2>
+      <h1>{hasInvitation ? "You’re invited to OptiRoute" : "Sign in to OptiRoute"}</h1>
       <p>{hasInvitation
         ? "Continue with the Google account that received your invitation."
         : "Manage orders, drivers and delivery changes in your company workspace."}</p>
-      <button type="button" disabled={busy} onClick={onSignIn}>Continue with Google</button>
+      <button type="button" className="button google-signin" disabled={busy} onClick={onSignIn}>
+        <LogIn size={18} aria-hidden />{busy ? "Opening Google sign-in…" : "Continue with Google"}
+      </button>
     </section>
   );
 }
 
-export function CreateWorkspace({ busy, action, api, onCreated, onCancel }: {
+export function CreateWorkspace({ busy, action, api, onCreated, onCancel, primaryHeading = false }: {
   busy: boolean; action: RunAction; api: Api;
-  onCreated: (workspace: Workspace) => void; onCancel?: () => void;
+  onCreated: (workspace: Workspace) => void; onCancel?: () => void; primaryHeading?: boolean;
 }) {
   const [name, setName] = useState("");
   const attempt = useRef<{ name: string; key: string } | null>(null);
@@ -47,7 +49,7 @@ export function CreateWorkspace({ busy, action, api, onCreated, onCancel }: {
   return (
     <section className="access-panel panel">
       <span className="access-label">Workspace setup</span>
-      <h2>Create a workspace</h2>
+      {primaryHeading ? <h1>Create a workspace</h1> : <h2>Create a workspace</h2>}
       <p>Start with your company name. You can add drivers and invite your dispatch team next.</p>
       <form className="access-form" onSubmit={submit}>
         <label>Workspace name
@@ -55,7 +57,7 @@ export function CreateWorkspace({ busy, action, api, onCreated, onCancel }: {
             onChange={(event) => setName(event.target.value)} placeholder="Your company" disabled={busy} />
         </label>
         <div className="access-actions">
-          <button disabled={busy || !name.trim()}>Create workspace</button>
+          <button className="button" disabled={busy || !name.trim()}><Plus size={16} aria-hidden /> Create workspace</button>
           {onCancel && <button className="secondary" type="button" disabled={busy} onClick={onCancel}>Cancel</button>}
         </div>
       </form>
@@ -63,27 +65,28 @@ export function CreateWorkspace({ busy, action, api, onCreated, onCancel }: {
   );
 }
 
-export function JoinWorkspace({ token, busy, action, api, onJoined, onDismiss }: {
+export function JoinWorkspace({ token, busy, action, api, onJoined, onDismiss, primaryHeading = false }: {
   token: string; busy: boolean; action: RunAction; api: Api;
-  onJoined: (workspace: Workspace) => void; onDismiss: () => void;
+  onJoined: (workspace: Workspace) => void; onDismiss: () => void; primaryHeading?: boolean;
 }) {
   const [preview, setPreview] = useState<{ name: string; role: Role } | null>(null);
+  const title = preview ? `Join ${preview.name}` : "Review your invitation";
 
   return (
     <section className="access-panel panel">
       <span className="access-label">Workspace invitation</span>
-      <h2>{preview ? `Join ${preview.name}` : "Review your invitation"}</h2>
+      {primaryHeading ? <h1>{title}</h1> : <h2>{title}</h2>}
       <p>{preview
         ? `You’ll join as ${roleLabel[preview.role].toLowerCase()}.`
         : "Confirm the account, company and access level before joining."}</p>
       <div className="access-actions">
         {preview ? (
-          <button disabled={busy} type="button" onClick={() => action(async () => {
+          <button className="button" disabled={busy} type="button" onClick={() => action(async () => {
             const workspace = await api("/invitations/accept", "POST", { token });
             onJoined(workspace);
           })}>Join workspace</button>
         ) : (
-          <button disabled={busy} type="button" onClick={() => action(async () => {
+          <button className="button" disabled={busy} type="button" onClick={() => action(async () => {
             setPreview(await api("/invitations/inspect", "POST", { token }));
           })}>Review invitation</button>
         )}
@@ -164,7 +167,7 @@ export function TeamAccess({ root, actor, api, busy, action, onAccessChanged, on
               {roles.map((item) => <option value={item} key={item}>{roleLabel[item]}</option>)}
             </select>
           </label>
-          <button disabled={busy}>Create invite link</button>
+          <button className="button" disabled={busy}><Plus size={16} aria-hidden /> Create invite link</button>
         </form>
         {link && inviteLink && (
           <div className="invite-result">
@@ -174,7 +177,7 @@ export function TeamAccess({ root, actor, api, busy, action, onAccessChanged, on
             <button type="button" className="secondary" onClick={() => action(async () => {
               await navigator.clipboard.writeText(link);
               onNotice("Invitation link copied.");
-            })}>Copy link</button>
+            })}><Copy size={16} aria-hidden /> Copy link</button>
           </div>
         )}
       </section>
