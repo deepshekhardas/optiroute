@@ -74,7 +74,9 @@ export function openStore(filename = ':memory:', { now = Date.now } = {}) {
       CREATE INDEX invitations_by_workspace ON invitations(tenant,created_at,id);
       CREATE INDEX invitations_by_recipient ON invitations(tenant,email);
       PRAGMA user_version=2;`);
-    db.exec('COMMIT');
+    db.exec(`CREATE INDEX IF NOT EXISTS audit_by_record ON audit(tenant,entity,id);
+      CREATE INDEX IF NOT EXISTS orders_by_driver ON orders(tenant,driver,status);
+      COMMIT;`);
   } catch (error) {
     db.exec('ROLLBACK');
     db.close();
@@ -243,6 +245,34 @@ export function openStore(filename = ':memory:', { now = Date.now } = {}) {
       if (!Number.isSafeInteger(limit) || limit<1 || limit>100) fail(400,'Invalid page size');
       if (before !== undefined && (!Number.isSafeInteger(before)||before<0)) fail(400,'Invalid page offset');
       return db.prepare('SELECT * FROM orders WHERE tenant=? ORDER BY created DESC,id LIMIT ? OFFSET ?').all(tenant,limit,before||0);
+    },
+    orderDetails(tenant,uid,id) {
+      const role = requireRole(tenant,uid);
+      const row = order(tenant,id);
+      const canAssign = role !== 'viewer' && ['queued','assigned'].includes(row.status);
+      const drivers = db.prepare(`SELECT d.id,d.name,d.capacity,COALESCE(SUM(o.volume),0) AS activeLoad,
+        COALESCE(SUM(CASE WHEN o.id<>? THEN o.volume ELSE 0 END),0) AS otherLoad
+        FROM drivers d LEFT JOIN orders o ON o.tenant=d.tenant AND o.driver=d.id
+        AND o.status IN ('assigned','in_transit')
+        WHERE d.tenant=? AND (? OR d.id=?)
+        GROUP BY d.id,d.name,d.capacity ORDER BY d.name,d.id`).all(row.id,tenant,Number(canAssign),row.driver);
+      const assignedDriver = drivers.find(driver => driver.id === row.driver);
+      const events = db.prepare(`SELECT a.id,a.action,a.at,
+        json_extract(a.detail,'$.from') AS fromStatus,
+        json_extract(a.detail,'$.to') AS toStatus, d.name AS driverName
+        FROM audit a LEFT JOIN drivers d ON d.tenant=a.tenant AND d.id=json_extract(a.detail,'$.driver')
+        WHERE a.tenant=? AND a.entity=? AND a.action IN ('order.created','order.assigned','order.status_changed')
+        ORDER BY a.id DESC LIMIT 30`).all(tenant,row.id);
+      return {
+        order: row,
+        assignedDriver: assignedDriver ? {
+          id:assignedDriver.id,name:assignedDriver.name,capacity:assignedDriver.capacity,activeLoad:assignedDriver.activeLoad,
+        } : null,
+        driverOptions: canAssign ? drivers.map(driver => ({
+          id:driver.id,name:driver.name,availableLoad:driver.capacity-driver.otherLoad,canFit:driver.otherLoad+row.volume<=driver.capacity,
+        })) : [],
+        events,
+      };
     },
     createOrder(tenant,uid,input,key) {
       const clean={client:text(input.client,'client',100),address:text(input.address,'address',300),volume:number(input.volume,'volume')};

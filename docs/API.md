@@ -16,6 +16,7 @@ Mutations require JSON with a 16 KiB request limit. Cross-origin requests are re
 | `POST /api/tenants/:company/invitations`             | Create a seven-day invite and return its token    | Admin            |
 | `DELETE /api/tenants/:company/invitations/:inviteId` | Revoke a pending invitation                       | Admin            |
 | `GET /api/tenants/:company/orders?limit=50&offset=0` | At most 100 orders per page                        | Member           |
+| `GET /api/tenants/:company/orders/:id`                | Delivery details, current capacity and activity    | Member           |
 | `GET /api/tenants/:company/drivers`                  | Driver registry                                    | Member           |
 | `POST /api/tenants/:company/orders`                  | Create queued order                                | Dispatcher/admin |
 | `POST /api/tenants/:company/orders/:id/assign`       | Capacity-checked assignment                        | Dispatcher/admin |
@@ -45,6 +46,8 @@ Transition:
 ```
 
 Driver registration: `{"name":"Example Driver","capacity":100}`. Membership: `{"role":"viewer"}` (`admin`, `dispatcher`, `viewer` only).
+
+Order details include the order, its assigned driver's current active load when assigned, and the latest 30 order events. Eligible dispatchers and admins receive current assignment options. The capacity check at assignment still runs inside the write transaction, so capacity shown in the sheet can change before a driver is assigned. The member-facing timeline omits actor IDs.
 
 ## Onboarding
 

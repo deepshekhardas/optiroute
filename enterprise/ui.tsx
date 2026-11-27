@@ -6,6 +6,7 @@ import "./ui.css";
 import { CreateWorkspace, JoinWorkspace, SignInPanel, TeamAccess, type Workspace } from "./workspaces";
 import { AuditBoard, DispatchSummary, DriverBoard, OrderBoard, OrderComposer, statusLabels, type AuditEvent, type Draft, type Driver, type DriverDraft, type Order, type OrderStatus, type StatusFilter } from "./dispatch";
 import { fetchOrdersPage } from "./orders-page.mjs";
+import { OrderDetailSheet } from "./order-detail";
 
 const sections = {
   Orders: { title:"Orders", short:"Orders", description:"Manage assignments and track deliveries from intake to handoff.", icon:ClipboardList },
@@ -35,6 +36,7 @@ function Operations() {
     [filter, setFilter] = useState<StatusFilter>("all"),
     [search, setSearch] = useState("");
   const [showOrderForm, setShowOrderForm] = useState(false);
+  const [inspectedOrder, setInspectedOrder] = useState<Order | null>(null);
   const [teamRefresh, setTeamRefresh] = useState(0);
   const [recordsState, setRecordsState] = useState<"loading" | "ready" | "unavailable">("loading");
   const [offset, setOffset] = useState(0),
@@ -51,6 +53,7 @@ function Operations() {
   const actionInProgress = useRef(false);
   const currentActor = useRef("");
   const ordersHeading = useRef<HTMLHeadingElement>(null);
+  const inspectionTrigger = useRef<HTMLButtonElement>(null);
   const signedIn = mode === "local-demo" || Boolean(user);
   const selected = tenants.find((t) => t.id === tenant),
     canWrite = Boolean(selected && selected.role !== "viewer"),
@@ -224,6 +227,7 @@ function Operations() {
     setFilter("all");
     setSearch("");
     setShowOrderForm(false);
+    setInspectedOrder(null);
     setOrderForm({ client:"", address:"", volume:1 });
     setDriverForm({ name:"", capacity:100 });
     setPendingKey(crypto.randomUUID());
@@ -289,6 +293,12 @@ function Operations() {
   function closeComposer() {
     setShowOrderForm(false);
     ordersHeading.current?.focus();
+  }
+  function closeOrderDetails() {
+    setInspectedOrder(null);
+    if (inspectionTrigger.current?.isConnected) inspectionTrigger.current.focus({ preventScroll:true });
+    else ordersHeading.current?.focus({ preventScroll:true });
+    inspectionTrigger.current = null;
   }
 
   async function signOutAccount() {
@@ -440,7 +450,13 @@ function Operations() {
                 await load();
                 setNotice("Driver assignment saved.");
               })}
-              onTransition={changeOrder} />
+              onTransition={changeOrder} onInspect={(order,trigger) => {
+                inspectionTrigger.current = trigger;
+                setInspectedOrder(order);
+              }} />
+            {inspectedOrder && <OrderDetailSheet key={inspectedOrder.id} initialOrder={inspectedOrder}
+              path={root + "/orders/" + encodeURIComponent(inspectedOrder.id)} api={api} busy={busy} canWrite={canWrite}
+              action={action} onClose={closeOrderDetails} onChanged={() => load()} />}
           </>}
           {tab === "Drivers" && <DriverBoard drivers={drivers} draft={driverForm} busy={busy} admin={isAdmin} loading={recordsState === "loading"}
             unavailable={recordsState === "unavailable"} onChange={setDriverForm} onSubmit={(event) => {

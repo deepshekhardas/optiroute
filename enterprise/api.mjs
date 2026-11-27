@@ -71,6 +71,7 @@ export function createApi({store,verifyToken,origin,localDemo=false,selfServe=fa
   app.post(root+'/invitations',route((q,s)=>s.status(201).json(store.invite(q.params.tenant,q.actor,q.body))));
   app.delete(root+'/invitations/:inviteId',route((q,s)=>s.json(store.revokeInvitation(q.params.tenant,q.actor,q.params.inviteId))));
   app.get(root+'/orders',route((q,s)=>s.json(store.orders(q.params.tenant,q.actor,{limit:q.query.limit===undefined?50:Number(q.query.limit),before:q.query.offset===undefined?0:Number(q.query.offset)}))));
+  app.get(root+'/orders/:id',route((q,s)=>s.json(store.orderDetails(q.params.tenant,q.actor,q.params.id))));
   app.post(root+'/orders',route((q,s)=>{
     const result=store.createOrder(q.params.tenant,q.actor,q.body||{},q.headers['idempotency-key']);
     s.status(result.replayed?200:201).json(result);

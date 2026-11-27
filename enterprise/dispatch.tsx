@@ -85,18 +85,19 @@ export function OrderComposer({ draft, busy, onChange, onSubmit, onCancel }: {
 
 export function OrderBoard({
   orders, visible, drivers, loading, unavailable, busy, canWrite, search, filter, offset, hasNext,
-  onSearch, onFilter, onPage, onAssign, onTransition,
+  onSearch, onFilter, onPage, onAssign, onTransition, onInspect,
 }: {
   orders: Order[]; visible: Order[]; drivers: Driver[]; loading: boolean; unavailable: boolean;
   busy: boolean; canWrite: boolean; search: string; filter: StatusFilter; offset: number; hasNext: boolean;
   onSearch: (text: string) => void; onFilter: (status: StatusFilter) => void; onPage: (offset: number) => void;
   onAssign: (order: Order, id: string) => void; onTransition: (order: Order, status: OrderStatus) => void;
+  onInspect: (order: Order, trigger: HTMLButtonElement) => void;
 }) {
   const hasFilters = Boolean(search || filter !== "all");
   return (
     <section className="panel orders-panel" aria-labelledby="orders-heading" aria-busy={loading || busy}>
       <div className="section-heading">
-        <div><h2 id="orders-heading">Delivery orders</h2><p>Assign a driver, then update each delivery as it progresses.</p></div>
+        <div><h2 id="orders-heading">Delivery orders</h2><p>Open a delivery to see its activity and manage the next handoff.</p></div>
         {!loading && !unavailable && <span className="neutral-chip">{visible.length} {visible.length === 1 ? "order" : "orders"} shown</span>}
       </div>
       <div className="toolbar">
@@ -129,7 +130,10 @@ export function OrderBoard({
               <div className="order-row" role="row" key={order.id}>
                 <div className="order-name" role="cell">
                   <div className="order-symbol"><Package size={20} aria-hidden /></div>
-                  <div><strong>{order.client}</strong><span className="address"><MapPin size={13} aria-hidden />{order.address}</span>
+                  <div><button type="button" className="order-title-button" aria-haspopup="dialog"
+                    aria-label={`View order details for ${order.client}, ${order.id.slice(0,8).toUpperCase()}`}
+                    onClick={(event) => onInspect(order,event.currentTarget)}>{order.client}<ChevronRight size={16} aria-hidden /></button>
+                    <span className="address"><MapPin size={13} aria-hidden />{order.address}</span>
                     <span className="order-meta">#{order.id.slice(0, 8).toUpperCase()} · Revision {order.version}</span></div>
                 </div>
                 <div role="cell"><span className={`status-pill ${order.status}`}><i aria-hidden />{statusLabels[order.status]}</span></div>
