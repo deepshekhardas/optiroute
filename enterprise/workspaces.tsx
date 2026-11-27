@@ -96,8 +96,8 @@ export function JoinWorkspace({ token, busy, action, api, onJoined, onDismiss, p
   );
 }
 
-export function TeamAccess({ root, actor, api, busy, action, onAccessChanged, onNotice }: {
-  root: string; actor?: string; api: Api; busy: boolean; action: RunAction;
+export function TeamAccess({ root, actor, api, busy, refreshVersion, action, onAccessChanged, onNotice }: {
+  root: string; actor?: string; api: Api; busy: boolean; refreshVersion: number; action: RunAction;
   onAccessChanged: () => Promise<boolean>; onNotice: (text: string) => void;
 }) {
   const [email, setEmail] = useState("");
@@ -120,7 +120,7 @@ export function TeamAccess({ root, actor, api, busy, action, onAccessChanged, on
         if (active) setLoadError(error.message);
       });
     return () => { active = false; };
-  }, [api, root, reload]);
+  }, [api, root, reload, refreshVersion]);
 
   function createInvite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

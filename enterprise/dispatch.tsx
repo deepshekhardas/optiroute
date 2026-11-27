@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, ClipboardList, MapPin, Package, Plus, Search, Truck } from "lucide-react";
 import type { FormEvent } from "react";
+import { orderPageSize } from "./orders-page.mjs";
 
 export const statusLabels = {
   queued: "Awaiting assignment",
@@ -154,10 +155,10 @@ export function OrderBoard({
       )}
       {!loading && !unavailable && (orders.length > 0 || offset > 0) && (
         <div className="pagination">
-          <span>Page {offset / 50 + 1}</span>
+          <span>Page {offset / orderPageSize + 1}</span>
           <div className="access-actions">
-            <button type="button" className="secondary" disabled={busy || offset === 0} onClick={() => onPage(offset - 50)}><ChevronLeft size={17} aria-hidden /> Previous</button>
-            <button type="button" className="secondary" disabled={busy || !hasNext} onClick={() => onPage(offset + 50)}>Next <ChevronRight size={17} aria-hidden /></button>
+            <button type="button" className="secondary" disabled={busy || offset === 0} onClick={() => onPage(offset - orderPageSize)}><ChevronLeft size={17} aria-hidden /> Previous</button>
+            <button type="button" className="secondary" disabled={busy || !hasNext} onClick={() => onPage(offset + orderPageSize)}>Next <ChevronRight size={17} aria-hidden /></button>
           </div>
         </div>
       )}

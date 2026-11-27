@@ -5,6 +5,7 @@ import { Building2, ClipboardList, History, LogOut, Plus, RefreshCw, Route, Shie
 import "./ui.css";
 import { CreateWorkspace, JoinWorkspace, SignInPanel, TeamAccess, type Workspace } from "./workspaces";
 import { AuditBoard, DispatchSummary, DriverBoard, OrderBoard, OrderComposer, statusLabels, type AuditEvent, type Draft, type Driver, type DriverDraft, type Order, type OrderStatus, type StatusFilter } from "./dispatch";
+import { fetchOrdersPage } from "./orders-page.mjs";
 
 const sections = {
   Orders: { title:"Orders", short:"Orders", description:"Manage assignments and track deliveries from intake to handoff.", icon:ClipboardList },
@@ -34,6 +35,7 @@ function Operations() {
     [filter, setFilter] = useState<StatusFilter>("all"),
     [search, setSearch] = useState("");
   const [showOrderForm, setShowOrderForm] = useState(false);
+  const [teamRefresh, setTeamRefresh] = useState(0);
   const [recordsState, setRecordsState] = useState<"loading" | "ready" | "unavailable">("loading");
   const [offset, setOffset] = useState(0),
     [hasNext, setHasNext] = useState(false),
@@ -148,13 +150,13 @@ function Operations() {
   async function load(company = tenant, page = offset) {
     if (!company) return;
     const root = "/tenants/" + encodeURIComponent(company);
-    const [rows, people] = await Promise.all([
-      api(root + "/orders?limit=50&offset=" + page),
+    const [pageData, people] = await Promise.all([
+      fetchOrdersPage(api, root, page),
       api(root + "/drivers"),
     ]);
-    setOrders(rows);
+    setOrders(pageData.orders);
     setDrivers(people);
-    setHasNext(rows.length === 50);
+    setHasNext(pageData.hasNext);
     setRecordsState("ready");
   }
   useEffect(() => {
@@ -171,14 +173,14 @@ function Operations() {
       setOffset(0);
       const root = "/tenants/" + encodeURIComponent(tenant);
       Promise.all([
-        api(root + "/orders?limit=50&offset=0"),
+        fetchOrdersPage(api, root, 0),
         api(root + "/drivers"),
       ])
-        .then(([rows, people]) => {
+        .then(([pageData, people]) => {
           if (active) {
-            setOrders(rows);
+            setOrders(pageData.orders);
             setDrivers(people);
-            setHasNext(rows.length === 50);
+            setHasNext(pageData.hasNext);
             setRecordsState("ready");
           }
         })
@@ -253,6 +255,14 @@ function Operations() {
     setAudit((p) => (more ? [...p, ...rows] : rows));
     if (!more || rows.length) setAuditCursor(rows.at(-1)?.id || 0);
     setHasMoreAudit(rows.length === 100);
+  }
+  async function refreshSection() {
+    if (tab === "Audit history") return history();
+    if (tab === "Team access") {
+      if (await refreshMembership()) setTeamRefresh((value) => value + 1);
+      return;
+    }
+    await load();
   }
   const root = "/tenants/" + encodeURIComponent(tenant);
   const visible = orders.filter(
@@ -394,7 +404,7 @@ function Operations() {
               {selfServe && !showCreate && <button type="button" className="secondary" disabled={busy} onClick={() => setShowCreate(true)}>
                 <Plus size={16} aria-hidden /> New workspace
               </button>}
-              <button type="button" className="secondary icon-button" disabled={busy} aria-label="Refresh records" title="Refresh records" onClick={() => action(() => tab === "Audit history" ? history() : load())}>
+              <button type="button" className="secondary icon-button" disabled={busy} aria-label="Refresh records" title="Refresh records" onClick={() => action(refreshSection)}>
                 <RefreshCw size={17} aria-hidden />
               </button>
             </div>
@@ -444,7 +454,7 @@ function Operations() {
             }} />}
           {tab === "Audit history" && isAdmin && <AuditBoard events={audit} hasMore={hasMoreAudit} busy={busy} onNext={() => action(() => history(true))} />}
           {tab === "Team access" && isAdmin && <TeamAccess key={tenant} root={root} actor={mode === "local-demo" ? "local-owner" : user?.uid}
-            api={api} busy={busy} action={action} onAccessChanged={refreshMembership} onNotice={setNotice} />}
+            api={api} busy={busy} refreshVersion={teamRefresh} action={action} onAccessChanged={refreshMembership} onNotice={setNotice} />}
         </div>
       </main>
     </div>
